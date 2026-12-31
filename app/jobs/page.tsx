@@ -2,11 +2,12 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Wrench, Plus, QrCode, ArrowUpRight, MessageSquare, Clock, User, Phone, Tag, CheckCircle2, ExternalLink, AlertTriangle, Trash2, RefreshCw, Edit3, LayoutGrid, List } from 'lucide-react';
+import { Wrench, Plus, QrCode, ArrowUpRight, MessageSquare, Clock, User, Phone, Tag, CheckCircle2, ExternalLink, AlertTriangle, Trash2, RefreshCw, Edit3, LayoutGrid, List, ScanLine } from 'lucide-react';
 import { getStoredJobs, saveStoredJobs, deleteStoredJob, fetchJobsFromSupabaseCloud } from '@/lib/supabase';
 import { JobCard, JobStatus } from '@/lib/types';
 import JobCardFilterBar, { DatePreset } from '@/components/JobCardFilterBar';
 import JobCardModal from '@/components/JobCardModal';
+import HandwrittenScanner from '@/components/HandwrittenScannerModal';
 import WhatsAppButton from '@/components/WhatsAppButton';
 import QRModal from '@/components/QRModal';
 
@@ -22,6 +23,7 @@ export default function JobsPage() {
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<JobCard | null>(null);
   const [qrJob, setQrJob] = useState<JobCard | null>(null);
 
@@ -177,7 +179,14 @@ export default function JobsPage() {
           <p className="text-xs text-slate-400">Track active equipment repairs (Delivered & Paid jobs automatically move to POS / Sales History)</p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setIsScannerOpen(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 shadow-lg shadow-amber-950/40 transition-all cursor-pointer active:scale-95"
+          >
+            <ScanLine className="w-4 h-4" /> Scan Handwritten Jobs
+          </button>
+
           <button
             onClick={() => {
               setEditingJob(null);
@@ -560,6 +569,13 @@ export default function JobsPage() {
         isOpen={!!qrJob}
         onClose={() => setQrJob(null)}
         job={qrJob}
+      />
+      <HandwrittenScanner
+        initialMode="jobs"
+        isModal={true}
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onSaved={() => handleJobSaved()}
       />
     </div>
   );

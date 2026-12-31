@@ -9,6 +9,7 @@ export default function SettingsPage() {
   const [profile, setProfile] = useState<BusinessProfile>(getStoredProfile());
   const [sbUrl, setSbUrl] = useState('');
   const [sbKey, setSbKey] = useState('');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -23,6 +24,7 @@ export default function SettingsPage() {
       const defaultKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_TAPl-Lyp0TejP6u60giaxA_sk76E7d9';
       setSbUrl(localStorage.getItem('fixmaster_sb_url') || defaultUrl);
       setSbKey(localStorage.getItem('fixmaster_sb_key') || defaultKey);
+      setGeminiApiKey(localStorage.getItem('fixmaster_gemini_api_key') || '');
     }
 
     // 2. Fetch live profile from Supabase Cloud ONCE on mount so inputs are populated with latest cloud data
@@ -40,6 +42,7 @@ export default function SettingsPage() {
     if (typeof window !== 'undefined') {
       localStorage.setItem('fixmaster_sb_url', sbUrl);
       localStorage.setItem('fixmaster_sb_key', sbKey);
+      localStorage.setItem('fixmaster_gemini_api_key', geminiApiKey.trim());
     }
     setIsSaving(false);
     setSaveSuccess(true);
@@ -327,6 +330,61 @@ export default function SettingsPage() {
               className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
             />
           </div>
+        </div>
+      </div>
+
+      {/* 2.5. AI Handwritten Scanner API Key */}
+      <div className="glass-panel p-6 rounded-2xl border border-amber-800/50 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-400" /> AI Handwritten Scanner (Google Gemini Vision)
+          </h2>
+          <span
+            className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
+              geminiApiKey.trim()
+                ? 'bg-emerald-950 text-emerald-400 border-emerald-800'
+                : 'bg-amber-950 text-amber-300 border-amber-800'
+            }`}
+          >
+            {geminiApiKey.trim() ? 'Key Configured' : 'Optional Setup'}
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-400">
+          Used to scan handwritten repair jobs &amp; spare parts stock sheets (English, Singlish &amp; Sinhala).
+          Get a free key from{' '}
+          <a
+            href="https://aistudio.google.com/apikey"
+            target="_blank"
+            rel="noreferrer"
+            className="text-cyan-400 underline hover:text-cyan-300"
+          >
+            Google AI Studio
+          </a>
+          . Stored locally on this device (or set <code className="text-amber-300">GEMINI_API_KEY</code> on the server).
+        </p>
+
+        <div className="flex flex-col sm:flex-row gap-2 text-xs">
+          <input
+            type="password"
+            value={geminiApiKey}
+            onChange={(e) => setGeminiApiKey(e.target.value)}
+            placeholder="AIzaSy... Gemini API Key"
+            className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono placeholder-slate-600 focus:border-amber-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('fixmaster_gemini_api_key', geminiApiKey.trim());
+              }
+              setSaveSuccess(true);
+              setTimeout(() => setSaveSuccess(false), 2500);
+            }}
+            className="px-4 py-2 rounded-xl text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <Save className="w-4 h-4" /> Save AI Key
+          </button>
         </div>
       </div>
 

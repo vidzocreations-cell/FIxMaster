@@ -3,12 +3,13 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Package, Wrench, CreditCard, History, Settings, Users } from 'lucide-react';
+import { LayoutDashboard, Package, Wrench, CreditCard, History, Settings, Users, ScanLine } from 'lucide-react';
 
 const NAV_ITEMS = [
   { label: 'Dashboard', href: '/', icon: LayoutDashboard, shortLabel: 'Home' },
   { label: 'Inventory', href: '/inventory', icon: Package, shortLabel: 'Parts' },
   { label: 'Repair Jobs', href: '/jobs', icon: Wrench, shortLabel: 'Jobs' },
+  { label: 'Scan Notes', href: '/scan', icon: ScanLine, shortLabel: 'Scan' },
   { label: 'Technicians', href: '/technicians', icon: Users, shortLabel: 'Techs' },
   { label: 'POS Terminal', href: '/pos', icon: CreditCard, shortLabel: 'POS' },
   { label: 'Sales History', href: '/sales', icon: History, shortLabel: 'Sales' },

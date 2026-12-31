@@ -2,10 +2,11 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Package, Plus, Search, Filter, Edit, Trash2, AlertTriangle, ArrowUpDown, Tag, ExternalLink, ShoppingBag, DollarSign, TrendingUp, RefreshCw, Wrench } from 'lucide-react';
+import { Package, Plus, Search, Filter, Edit, Trash2, AlertTriangle, ArrowUpDown, Tag, ExternalLink, ShoppingBag, DollarSign, TrendingUp, RefreshCw, Wrench, ScanLine } from 'lucide-react';
 import { getStoredParts, saveStoredParts, getStoredJobs, fetchJobsFromSupabaseCloud } from '@/lib/supabase';
 import { Part, EQUIPMENT_CATEGORIES, JobCard, JobPart } from '@/lib/types';
 import PartModal from '@/components/PartModal';
+import HandwrittenScanner from '@/components/HandwrittenScannerModal';
 
 interface OutsidePurchaseItem {
   id: string;
@@ -32,6 +33,7 @@ export default function InventoryPage() {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [stockStatusFilter, setStockStatusFilter] = useState('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [editingPart, setEditingPart] = useState<Part | null>(null);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
 
@@ -182,7 +184,14 @@ export default function InventoryPage() {
           <p className="text-xs text-slate-400">Manage catalog spare parts, track outside shop purchases & monitor retail profit margins</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setIsScannerOpen(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 shadow-lg shadow-amber-950/40 transition-all cursor-pointer active:scale-95"
+          >
+            <ScanLine className="w-4 h-4" /> Scan Handwritten Stock
+          </button>
+
           <button
             onClick={() => {
               setEditingPart(null);
@@ -486,6 +495,14 @@ export default function InventoryPage() {
         onClose={() => setIsModalOpen(false)}
         partToEdit={editingPart}
         onSaved={loadData}
+      />
+
+      <HandwrittenScanner
+        initialMode="inventory"
+        isModal={true}
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onSaved={() => loadData()}
       />
     </div>
   );
