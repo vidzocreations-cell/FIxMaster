@@ -40,6 +40,7 @@ import {
   saveStoredParts,
   getStoredProfile,
 } from '@/lib/supabase';
+import { scanImageDirectlyWithGemini } from '@/lib/geminiScan';
 
 export type ScanMode = 'jobs' | 'inventory';
 
@@ -273,29 +274,42 @@ export default function HandwrittenScanner({
     setSaveMessage('');
 
     try {
-      const res = await fetch('/api/v1/scan', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(geminiKey.trim() ? { 'x-gemini-api-key': geminiKey.trim() } : {}),
-        },
-        body: JSON.stringify({
-          imageBase64: img,
-          mimeType: mime,
-          scanType: mode,
-          apiKey: geminiKey.trim() || undefined,
-        }),
-      });
+      let data: { notes?: string; items: any[]; modelUsed?: string; error?: string; message?: string };
 
-      const data = await res.json();
+      if (geminiKey.trim()) {
+        // Direct Browser -> Google Gemini call (bypasses Vercel serverless timeout, 3x faster!)
+        data = await scanImageDirectlyWithGemini(img, mime, mode, geminiKey.trim());
+      } else {
+        // Fallback to server route when using server-side GEMINI_API_KEY env var
+        const res = await fetch('/api/v1/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: img,
+            mimeType: mime,
+            scanType: mode,
+          }),
+        });
 
-      if (!res.ok) {
-        if (data?.error === 'GEMINI_KEY_MISSING' || data?.error === 'INVALID_API_KEY') {
-          setShowKeyPanel(true);
+        const rawText = await res.text();
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error(
+            res.status === 504 || rawText.toLowerCase().includes('error occurred')
+              ? 'Server timed out. Please paste your free Gemini API key in "Setup AI Key" so scanning runs directly from your phone (much faster!).'
+              : rawText.slice(0, 180) || 'Unexpected server response.'
+          );
         }
-        setScanError(data?.message || 'Could not scan handwriting.');
-        setIsScanning(false);
-        return;
+
+        if (!res.ok) {
+          if (data?.error === 'GEMINI_KEY_MISSING' || data?.error === 'INVALID_API_KEY') {
+            setShowKeyPanel(true);
+          }
+          setScanError(data?.message || 'Could not scan handwriting.');
+          setIsScanning(false);
+          return;
+        }
       }
 
       setScanNotes(data.notes || '');
@@ -356,6 +370,9 @@ export default function HandwrittenScanner({
         );
       }
     } catch (err: any) {
+      if (err?.code === 'INVALID_API_KEY') {
+        setShowKeyPanel(true);
+      }
       setScanError(err?.message || 'Network error while scanning image.');
     } finally {
       setIsScanning(false);
