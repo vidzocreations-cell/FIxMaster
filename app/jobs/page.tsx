@@ -3,7 +3,16 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Wrench, Plus, QrCode, ArrowUpRight, MessageSquare, Clock, User, Phone, Tag, CheckCircle2, ExternalLink, AlertTriangle, Trash2, RefreshCw, Edit3, LayoutGrid, List, ScanLine } from 'lucide-react';
-import { getStoredJobs, saveStoredJobs, deleteStoredJob, fetchJobsFromSupabaseCloud, subscribeToCloudSync } from '@/lib/supabase';
+import {
+  getStoredJobs,
+  saveStoredJobs,
+  deleteStoredJob,
+  fetchJobsFromSupabaseCloud,
+  subscribeToCloudSync,
+  forcePushAndSyncJobs,
+  getLastCloudSyncError,
+  getPendingJobsCount,
+} from '@/lib/supabase';
 import { JobCard, JobStatus } from '@/lib/types';
 import JobCardFilterBar, { DatePreset } from '@/components/JobCardFilterBar';
 import JobCardModal from '@/components/JobCardModal';
@@ -21,21 +30,49 @@ export default function JobsPage() {
   const [endDate, setEndDate] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [syncSuccessFlash, setSyncSuccessFlash] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<JobCard | null>(null);
   const [qrJob, setQrJob] = useState<JobCard | null>(null);
 
+  const refreshSyncStatus = () => {
+    setCloudSyncError(getLastCloudSyncError());
+    setPendingCount(getPendingJobsCount());
+  };
+
   const loadJobs = async () => {
     // 1. Instant local load
     setJobs(getStoredJobs());
+    refreshSyncStatus();
 
     // 2. Asynchronous Cloud Sync from Supabase
     setIsCloudSyncing(true);
     const cloudJobs = await fetchJobsFromSupabaseCloud();
     setJobs(cloudJobs);
     setIsCloudSyncing(false);
+    refreshSyncStatus();
+  };
+
+  const handleManualSyncNow = async () => {
+    setIsCloudSyncing(true);
+    setSyncSuccessFlash(null);
+    const result = await forcePushAndSyncJobs();
+    setJobs(result.jobs);
+    setCloudSyncError(result.error);
+    setPendingCount(getPendingJobsCount());
+    setIsCloudSyncing(false);
+    if (!result.error) {
+      setSyncSuccessFlash(
+        result.pushedCount > 0
+          ? `✓ Pushed ${result.pushedCount} job(s) to Cloud!`
+          : '✓ Cloud is 100% up to date!'
+      );
+      setTimeout(() => setSyncSuccessFlash(null), 3500);
+    }
   };
 
   const handleJobSaved = () => {
@@ -43,6 +80,8 @@ export default function JobsPage() {
     setStatusTab('All');
     setDatePreset('all');
     setJobs(getStoredJobs());
+    refreshSyncStatus();
+    setTimeout(refreshSyncStatus, 1800);
   };
 
   useEffect(() => {
@@ -51,6 +90,7 @@ export default function JobsPage() {
     const syncFromCloud = async () => {
       const cloudJobs = await fetchJobsFromSupabaseCloud();
       setJobs(cloudJobs);
+      refreshSyncStatus();
     };
 
     // Instant Supabase Realtime sync (Mobile -> PC immediately!)
@@ -193,11 +233,30 @@ export default function JobsPage() {
                 <RefreshCw className="w-3 h-3 animate-spin text-cyan-400" /> Syncing Cloud...
               </span>
             )}
+            {pendingCount > 0 && !isCloudSyncing && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-700">
+                {pendingCount} Pending Upload
+              </span>
+            )}
+            {syncSuccessFlash && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700">
+                {syncSuccessFlash}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400">Track active equipment repairs (Delivered & Paid jobs automatically move to POS / Sales History)</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleManualSyncNow}
+            disabled={isCloudSyncing}
+            className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold text-cyan-300 bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-800 transition-all cursor-pointer active:scale-95 disabled:opacity-60"
+            title="Push any unsynced local jobs to Supabase Cloud and refresh"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCloudSyncing ? 'animate-spin' : ''}`} /> Sync Now
+          </button>
+
           <button
             onClick={() => setIsScannerOpen(true)}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 shadow-lg shadow-amber-950/40 transition-all cursor-pointer active:scale-95"
@@ -216,6 +275,24 @@ export default function JobsPage() {
           </button>
         </div>
       </div>
+
+      {/* Visible Cloud Sync Error Alert (helps diagnose mobile upload issues immediately) */}
+      {cloudSyncError && (
+        <div className="p-3.5 rounded-2xl bg-red-950/80 border border-red-700 text-red-200 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>
+              <b>Cloud Sync Error:</b> {cloudSyncError}
+            </span>
+          </div>
+          <button
+            onClick={handleManualSyncNow}
+            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-red-600 hover:bg-red-500 text-white shrink-0 cursor-pointer"
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
 
       {/* Enhanced Multi-Filter Component */}
       <JobCardFilterBar

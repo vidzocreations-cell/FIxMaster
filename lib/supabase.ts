@@ -81,8 +81,52 @@ let _profileCache: BusinessProfile | null = null;
 let _techniciansCache: Technician[] | null = null;
 
 // Pending cloud upsert maps so background polls NEVER wipe out newly created/edited records
+const PENDING_JOBS_KEY = 'fixmaster_pending_jobs';
 const _pendingJobUpserts = new Map<string, JobCard>();
 const _pendingPartUpserts = new Map<string, Part>();
+let _lastCloudSyncError: string | null = null;
+let _pendingLoaded = false;
+
+function ensurePendingJobsLoaded() {
+  if (_pendingLoaded || typeof window === 'undefined') return;
+  _pendingLoaded = true;
+  try {
+    const raw = localStorage.getItem(PENDING_JOBS_KEY);
+    if (raw) {
+      const arr: JobCard[] = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        for (const j of arr) {
+          if (j?.job_no) _pendingJobUpserts.set(j.job_no, j);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt pending cache
+  }
+}
+
+function persistPendingJobs() {
+  if (typeof window === 'undefined') return;
+  try {
+    const arr = Array.from(_pendingJobUpserts.values());
+    if (arr.length === 0) {
+      localStorage.removeItem(PENDING_JOBS_KEY);
+    } else {
+      localStorage.setItem(PENDING_JOBS_KEY, JSON.stringify(arr));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getLastCloudSyncError(): string | null {
+  return _lastCloudSyncError;
+}
+
+export function getPendingJobsCount(): number {
+  ensurePendingJobsLoaded();
+  return _pendingJobUpserts.size;
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -470,44 +514,121 @@ export async function clearAllSalesHistory() {
 async function upsertJobToSupabase(j: JobCard): Promise<boolean> {
   const supabase = getSupabaseClient();
   if (!supabase) return false;
+  const payload = {
+    job_no: j.job_no,
+    customer_name: j.customer_name,
+    phone_number: j.phone_number,
+    machine_category: j.machine_category,
+    brand_model: j.brand_model,
+    serial_number: j.serial_number || null,
+    reported_fault: j.reported_fault,
+    status: j.status,
+    labor_charge: Number(j.labor_charge) || 0,
+    advance_deposit: Number(j.advance_deposit) || 0,
+    total_amount: Number(j.total_amount) || 0,
+    assigned_technician_name: j.assigned_technician_name || null,
+    has_external_parts: Boolean(j.has_external_parts),
+    ext_shop_name: j.ext_shop_name || null,
+    ext_part_name: j.ext_part_name || null,
+    ext_cost_price: Number(j.ext_cost_price) || 0,
+    ext_selling_price: Number(j.ext_selling_price) || 0,
+    external_parts_note: JSON.stringify(j.parts || []),
+    created_at: j.created_at,
+    updated_at: j.updated_at || new Date().toISOString(),
+  };
+
   try {
-    const { error } = await supabase.from('job_cards').upsert(
-      {
-        job_no: j.job_no,
-        customer_name: j.customer_name,
-        phone_number: j.phone_number,
-        machine_category: j.machine_category,
-        brand_model: j.brand_model,
-        serial_number: j.serial_number || null,
-        reported_fault: j.reported_fault,
-        status: j.status,
-        labor_charge: Number(j.labor_charge) || 0,
-        advance_deposit: Number(j.advance_deposit) || 0,
-        total_amount: Number(j.total_amount) || 0,
-        assigned_technician_name: j.assigned_technician_name || null,
-        has_external_parts: Boolean(j.has_external_parts),
-        ext_shop_name: j.ext_shop_name || null,
-        ext_part_name: j.ext_part_name || null,
-        ext_cost_price: Number(j.ext_cost_price) || 0,
-        ext_selling_price: Number(j.ext_selling_price) || 0,
-        external_parts_note: JSON.stringify(j.parts || []),
-        created_at: j.created_at,
-        updated_at: j.updated_at || new Date().toISOString(),
-      },
-      { onConflict: 'job_no' }
-    );
-    if (error) {
-      console.error(`Supabase job upsert error (${j.job_no}):`, error.message);
+    const { error } = await supabase.from('job_cards').upsert(payload, { onConflict: 'job_no' });
+    if (!error) {
+      _lastCloudSyncError = null;
+      return true;
+    }
+
+    // Fallback: if job_no lacks a UNIQUE constraint for upsert, do manual select -> update/insert
+    console.warn(`Upsert fallback for ${j.job_no}:`, error.message);
+    const { data: existing, error: selErr } = await supabase
+      .from('job_cards')
+      .select('id')
+      .eq('job_no', j.job_no)
+      .limit(1);
+
+    if (selErr) {
+      _lastCloudSyncError = `${j.job_no}: ${selErr.message}`;
+      console.error(`Supabase job select error (${j.job_no}):`, selErr.message);
       return false;
     }
+
+    if (existing && existing.length > 0) {
+      const { error: updErr } = await supabase
+        .from('job_cards')
+        .update(payload)
+        .eq('id', existing[0].id);
+      if (updErr) {
+        _lastCloudSyncError = `${j.job_no}: ${updErr.message}`;
+        console.error(`Supabase job update error (${j.job_no}):`, updErr.message);
+        return false;
+      }
+      _lastCloudSyncError = null;
+      return true;
+    }
+
+    const { error: insErr } = await supabase.from('job_cards').insert(payload);
+    if (insErr) {
+      _lastCloudSyncError = `${j.job_no}: ${insErr.message}`;
+      console.error(`Supabase job insert error (${j.job_no}):`, insErr.message);
+      return false;
+    }
+    _lastCloudSyncError = null;
     return true;
-  } catch (e) {
+  } catch (e: any) {
+    _lastCloudSyncError = `${j.job_no}: ${e?.message || 'Network error'}`;
     console.error(`Background Supabase upsert exception (${j.job_no}):`, e);
     return false;
   }
 }
 
+export async function forcePushAndSyncJobs(): Promise<{ jobs: JobCard[]; pushedCount: number; error: string | null }> {
+  ensurePendingJobsLoaded();
+  const localJobs = getStoredJobs();
+  const supabase = getSupabaseClient();
+  let pushedCount = 0;
+
+  try {
+    const { data: cloudRows, error: fetchErr } = await supabase
+      .from('job_cards')
+      .select('job_no');
+
+    if (fetchErr) {
+      _lastCloudSyncError = fetchErr.message;
+      return { jobs: localJobs, pushedCount: 0, error: fetchErr.message };
+    }
+
+    const cloudJobNos = new Set((cloudRows || []).map((r: any) => r.job_no));
+    // Push any local job missing from cloud OR currently pending
+    const missingOrPending = localJobs.filter(
+      (j) => j.job_no !== 'SYS-CONFIG-PROFILE' && (!cloudJobNos.has(j.job_no) || _pendingJobUpserts.has(j.job_no))
+    );
+
+    for (const j of missingOrPending) {
+      const ok = await upsertJobToSupabase(j);
+      if (ok) {
+        pushedCount++;
+        _pendingJobUpserts.delete(j.job_no);
+      }
+    }
+    persistPendingJobs();
+
+    const freshJobs = await fetchJobsFromSupabaseCloud();
+    return { jobs: freshJobs, pushedCount, error: _lastCloudSyncError };
+  } catch (e: any) {
+    const msg = e?.message || 'Network error during sync';
+    _lastCloudSyncError = msg;
+    return { jobs: localJobs, pushedCount, error: msg };
+  }
+}
+
 export async function saveStoredJobs(jobs: JobCard[]) {
+  ensurePendingJobsLoaded();
   const cleanJobs = jobs.filter(j => j.job_no !== 'SYS-CONFIG-PROFILE');
   const prevJobs = _jobsCache || [];
   const prevMap = new Map<string, string>();
@@ -527,8 +648,9 @@ export async function saveStoredJobs(jobs: JobCard[]) {
   for (const j of jobsToSync) {
     _pendingJobUpserts.set(j.job_no, j);
   }
+  persistPendingJobs();
 
-  // Non-blocking background sync so UI stays instant, while _pendingJobUpserts prevents polls from overwriting it!
+  // Non-blocking background sync so UI stays instant, while persisted _pendingJobUpserts prevents polls from overwriting it!
   (async () => {
     for (const j of jobsToSync) {
       if (j.status === 'Delivered') {
@@ -548,6 +670,7 @@ export async function saveStoredJobs(jobs: JobCard[]) {
         _pendingJobUpserts.delete(r.jobNo);
       }
     }
+    persistPendingJobs();
 
     // Auto-save/update customer records in database for changed jobs only
     for (const j of jobsToSync) {
@@ -832,7 +955,8 @@ export async function fetchJobsFromSupabaseCloud(): Promise<JobCard[]> {
         };
       });
 
-    // Preserve any in-flight pending local jobs so a poll NEVER wipes out a just-added/edited job!
+    // Preserve any in-flight pending local jobs (persisted across reloads!) so a poll NEVER wipes out a just-added/edited job!
+    ensurePendingJobsLoaded();
     const mergedMap = new Map<string, JobCard>();
     for (const cj of cloudJobs) {
       mergedMap.set(cj.job_no, cj);
@@ -841,7 +965,10 @@ export async function fetchJobsFromSupabaseCloud(): Promise<JobCard[]> {
       mergedMap.set(jobNo, pendingJob);
       // Quietly retry flushing pending job to Supabase
       upsertJobToSupabase(pendingJob).then((ok) => {
-        if (ok) _pendingJobUpserts.delete(jobNo);
+        if (ok) {
+          _pendingJobUpserts.delete(jobNo);
+          persistPendingJobs();
+        }
       });
     }
 
