@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { History, Search, Printer, Calendar, DollarSign, ArrowUpRight, Trash2, RefreshCw, Edit3, RotateCcw, Filter, AlertTriangle, CheckSquare, Square } from 'lucide-react';
-import { getStoredInvoices, fetchInvoicesFromSupabaseCloud, deleteStoredInvoice, getStoredProfile, clearAllSalesHistory, returnFullInvoiceToPOS } from '@/lib/supabase';
+import { getStoredInvoices, fetchInvoicesFromSupabaseCloud, deleteStoredInvoice, getStoredProfile, clearAllSalesHistory, returnFullInvoiceToPOS, subscribeToCloudSync } from '@/lib/supabase';
 import { Invoice } from '@/lib/types';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
 import InvoiceEditModal from '@/components/InvoiceEditModal';
@@ -36,13 +36,28 @@ export default function SalesHistoryPage() {
   useEffect(() => {
     loadInvoices();
 
-    // 3. Realtime background sync polling every 4 seconds
-    const interval = setInterval(async () => {
+    const syncInvoices = async () => {
       const cloudData = await fetchInvoicesFromSupabaseCloud();
       setInvoices(cloudData);
-    }, 4000);
+    };
 
-    return () => clearInterval(interval);
+    const unsubscribe = subscribeToCloudSync('invoices', syncInvoices);
+    const onFocus = () => syncInvoices();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncInvoices();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // 4-second fallback polling
+    const interval = setInterval(syncInvoices, 4000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleDeleteInvoice = async (invoiceId: string, invoiceNo: string) => {

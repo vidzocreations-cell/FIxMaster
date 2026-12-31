@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Wrench, Plus, QrCode, ArrowUpRight, MessageSquare, Clock, User, Phone, Tag, CheckCircle2, ExternalLink, AlertTriangle, Trash2, RefreshCw, Edit3, LayoutGrid, List, ScanLine } from 'lucide-react';
-import { getStoredJobs, saveStoredJobs, deleteStoredJob, fetchJobsFromSupabaseCloud } from '@/lib/supabase';
+import { getStoredJobs, saveStoredJobs, deleteStoredJob, fetchJobsFromSupabaseCloud, subscribeToCloudSync } from '@/lib/supabase';
 import { JobCard, JobStatus } from '@/lib/types';
 import JobCardFilterBar, { DatePreset } from '@/components/JobCardFilterBar';
 import JobCardModal from '@/components/JobCardModal';
@@ -39,22 +39,40 @@ export default function JobsPage() {
   };
 
   const handleJobSaved = () => {
-    // Automatically reset status tab and date filter to 'All' so newly created job card is 100% visible!
+    // Automatically reset status tab and date filter to 'All' so newly created job card is 100% visible immediately!
     setStatusTab('All');
     setDatePreset('all');
-    loadJobs();
+    setJobs(getStoredJobs());
   };
 
   useEffect(() => {
     loadJobs();
 
-    // 4-second Realtime Cloud Polling for instant multi-device sync
-    const interval = setInterval(async () => {
+    const syncFromCloud = async () => {
       const cloudJobs = await fetchJobsFromSupabaseCloud();
       setJobs(cloudJobs);
-    }, 4000);
+    };
 
-    return () => clearInterval(interval);
+    // Instant Supabase Realtime sync (Mobile -> PC immediately!)
+    const unsubscribe = subscribeToCloudSync('job_cards', syncFromCloud);
+
+    // Instant sync when switching back to this tab / window
+    const onFocus = () => syncFromCloud();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncFromCloud();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // 4-second fallback polling in case Realtime WebSocket is blocked
+    const interval = setInterval(syncFromCloud, 4000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleUpdateStatus = async (jobId: string, newStatus: JobStatus) => {

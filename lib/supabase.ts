@@ -80,12 +80,55 @@ let _customersCache: Customer[] | null = null;
 let _profileCache: BusinessProfile | null = null;
 let _techniciansCache: Technician[] | null = null;
 
+// Pending cloud upsert maps so background polls NEVER wipe out newly created/edited records
+const _pendingJobUpserts = new Map<string, JobCard>();
+const _pendingPartUpserts = new Map<string, Part>();
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(id?: string): boolean {
+  return !!id && UUID_REGEX.test(id);
+}
+
 // Always returns the 100% working Supabase client instance
 export function getSupabaseClient() {
   if (!cachedClient) {
-    cachedClient = createClient(HARDCODED_SUPABASE_URL, HARDCODED_SUPABASE_KEY);
+    cachedClient = createClient(HARDCODED_SUPABASE_URL, HARDCODED_SUPABASE_KEY, {
+      realtime: {
+        params: {
+          eventsPerSecond: 10,
+        },
+      },
+    });
   }
   return cachedClient;
+}
+
+/**
+ * Subscribe to instant Supabase Realtime changes across Mobile & PC.
+ * Returns an unsubscribe cleanup function.
+ */
+export function subscribeToCloudSync(
+  table: 'job_cards' | 'parts' | 'invoices',
+  onChange: () => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const supabase = getSupabaseClient();
+  const channelName = `fixmaster-sync-${table}-${Math.random().toString(36).slice(2, 8)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on('postgres_changes', { event: '*', schema: 'public', table }, () => {
+      onChange();
+    })
+    .subscribe();
+
+  return () => {
+    try {
+      supabase.removeChannel(channel);
+    } catch {
+      // ignore cleanup errors
+    }
+  };
 }
 
 // Technicians Storage Helpers
@@ -139,25 +182,165 @@ export function getStoredParts(): Part[] {
   }
 }
 
+async function upsertPartToSupabase(p: Part): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return false;
+  const payload = {
+    part_name: p.part_name,
+    category: p.category,
+    vendor_name: p.vendor_name || '',
+    cost_price: Number(p.cost_price) || 0,
+    margin_percent: Number(p.margin_percent) || 0,
+    retail_price: Number(p.retail_price) || 0,
+    stock_quantity: Number(p.stock_quantity) || 0,
+    min_stock_alert: Number(p.min_stock_alert) || 0,
+  };
+
+  try {
+    if (isValidUuid(p.id)) {
+      const { error } = await supabase.from('parts').upsert({ id: p.id, ...payload }, { onConflict: 'id' });
+      if (error) {
+        console.error('Supabase part upsert error:', error.message);
+        return false;
+      }
+      return true;
+    }
+
+    // Match by part_name to avoid creating duplicate rows when editing local-id parts
+    const { data: existing } = await supabase
+      .from('parts')
+      .select('id')
+      .eq('part_name', p.part_name)
+      .limit(1);
+
+    if (existing && existing.length > 0) {
+      const { error } = await supabase.from('parts').update(payload).eq('id', existing[0].id);
+      if (error) {
+        console.error('Supabase part update error:', error.message);
+        return false;
+      }
+      return true;
+    }
+
+    const { error } = await supabase.from('parts').insert(payload);
+    if (error) {
+      console.error('Supabase part insert error:', error.message);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error('Supabase part sync exception:', e);
+    return false;
+  }
+}
+
 export function saveStoredParts(parts: Part[]) {
+  const prevParts = _partsCache || [];
+  const prevByKey = new Map<string, string>();
+  for (const pp of prevParts) {
+    prevByKey.set(pp.id || pp.part_name, JSON.stringify(pp));
+  }
+
   _partsCache = parts;
   if (typeof window !== 'undefined') {
     localStorage.setItem('fixmaster_parts', JSON.stringify(parts));
   }
+
+  // Only sync new or modified parts to Supabase (prevents flooding & duplicate rows)
+  const changedParts = parts.filter((p) => {
+    const key = p.id || p.part_name;
+    return prevByKey.get(key) !== JSON.stringify(p);
+  });
+
+  for (const p of changedParts) {
+    _pendingPartUpserts.set(p.part_name.trim().toLowerCase(), p);
+  }
+
+  (async () => {
+    for (const p of changedParts) {
+      const ok = await upsertPartToSupabase(p);
+      if (ok) {
+        _pendingPartUpserts.delete(p.part_name.trim().toLowerCase());
+      }
+    }
+  })();
+}
+
+export async function deleteStoredPart(partId: string, partName?: string) {
+  const parts = getStoredParts();
+  const updated = parts.filter((p) => p.id !== partId && (!partName || p.part_name !== partName));
+  _partsCache = updated;
+  if (partName) {
+    _pendingPartUpserts.delete(partName.trim().toLowerCase());
+  }
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('fixmaster_parts', JSON.stringify(updated));
+  }
+
   const supabase = getSupabaseClient();
   if (supabase) {
-    for (const p of parts) {
-      supabase.from('parts').upsert({
-        part_name: p.part_name,
-        category: p.category,
-        vendor_name: p.vendor_name,
-        cost_price: p.cost_price,
-        margin_percent: p.margin_percent,
-        retail_price: p.retail_price,
-        stock_quantity: p.stock_quantity,
-        min_stock_alert: p.min_stock_alert,
-      }).then();
+    try {
+      if (isValidUuid(partId)) {
+        await supabase.from('parts').delete().eq('id', partId);
+      } else if (partName) {
+        await supabase.from('parts').delete().eq('part_name', partName);
+      }
+    } catch (e) {
+      console.error('Failed to delete part from Supabase:', e);
     }
+  }
+}
+
+export async function fetchPartsFromSupabaseCloud(): Promise<Part[]> {
+  const supabase = getSupabaseClient();
+  try {
+    const { data, error } = await supabase.from('parts').select('*').order('created_at', { ascending: false });
+    if (error) {
+      console.error('Supabase parts query error:', error.message);
+      return getStoredParts();
+    }
+    if (!data) {
+      return getStoredParts();
+    }
+
+    const cloudParts: Part[] = data.map((row: any) => ({
+      id: row.id,
+      part_name: row.part_name,
+      category: row.category || 'General / Multi-use Equipment',
+      vendor_name: row.vendor_name || '',
+      cost_price: Number(row.cost_price) || 0,
+      margin_percent: Number(row.margin_percent) || 0,
+      retail_price: Number(row.retail_price) || 0,
+      stock_quantity: Number(row.stock_quantity) || 0,
+      min_stock_alert: Number(row.min_stock_alert) || 2,
+      created_at: row.created_at,
+    }));
+
+    // Merge any in-flight pending local parts so polling never wipes out a just-added item
+    const mergedMap = new Map<string, Part>();
+    for (const cp of cloudParts) {
+      mergedMap.set(cp.part_name.trim().toLowerCase(), cp);
+    }
+    for (const [key, pending] of _pendingPartUpserts.entries()) {
+      mergedMap.set(key, pending);
+      // Retry flushing pending part quietly
+      upsertPartToSupabase(pending).then((ok) => {
+        if (ok) _pendingPartUpserts.delete(key);
+      });
+    }
+
+    const merged = Array.from(mergedMap.values());
+    if (merged.length > 0 || cloudParts.length === 0) {
+      _partsCache = merged.length > 0 ? merged : getStoredParts();
+      if (typeof window !== 'undefined' && merged.length > 0) {
+        localStorage.setItem('fixmaster_parts', JSON.stringify(merged));
+      }
+      return _partsCache;
+    }
+    return getStoredParts();
+  } catch (e) {
+    console.error('Failed to fetch parts from Supabase:', e);
+    return getStoredParts();
   }
 }
 
@@ -284,60 +467,90 @@ export async function clearAllSalesHistory() {
   }
 }
 
+async function upsertJobToSupabase(j: JobCard): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return false;
+  try {
+    const { error } = await supabase.from('job_cards').upsert(
+      {
+        job_no: j.job_no,
+        customer_name: j.customer_name,
+        phone_number: j.phone_number,
+        machine_category: j.machine_category,
+        brand_model: j.brand_model,
+        serial_number: j.serial_number || null,
+        reported_fault: j.reported_fault,
+        status: j.status,
+        labor_charge: Number(j.labor_charge) || 0,
+        advance_deposit: Number(j.advance_deposit) || 0,
+        total_amount: Number(j.total_amount) || 0,
+        assigned_technician_name: j.assigned_technician_name || null,
+        has_external_parts: Boolean(j.has_external_parts),
+        ext_shop_name: j.ext_shop_name || null,
+        ext_part_name: j.ext_part_name || null,
+        ext_cost_price: Number(j.ext_cost_price) || 0,
+        ext_selling_price: Number(j.ext_selling_price) || 0,
+        external_parts_note: JSON.stringify(j.parts || []),
+        created_at: j.created_at,
+        updated_at: j.updated_at || new Date().toISOString(),
+      },
+      { onConflict: 'job_no' }
+    );
+    if (error) {
+      console.error(`Supabase job upsert error (${j.job_no}):`, error.message);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error(`Background Supabase upsert exception (${j.job_no}):`, e);
+    return false;
+  }
+}
+
 export async function saveStoredJobs(jobs: JobCard[]) {
   const cleanJobs = jobs.filter(j => j.job_no !== 'SYS-CONFIG-PROFILE');
+  const prevJobs = _jobsCache || [];
+  const prevMap = new Map<string, string>();
+  for (const pj of prevJobs) {
+    prevMap.set(pj.job_no, JSON.stringify(pj));
+  }
+
   _jobsCache = cleanJobs;
   if (typeof window !== 'undefined') {
     localStorage.setItem('fixmaster_jobs', JSON.stringify(cleanJobs));
   }
 
-  // Non-blocking background sync so UI never freezes or waits for network calls!
+  // Only upsert new or modified jobs so saving 1 job sends 1 fast request instead of flooding Supabase!
+  const changedJobs = cleanJobs.filter((j) => prevMap.get(j.job_no) !== JSON.stringify(j));
+  const jobsToSync = changedJobs.length > 0 ? changedJobs : cleanJobs;
+
+  for (const j of jobsToSync) {
+    _pendingJobUpserts.set(j.job_no, j);
+  }
+
+  // Non-blocking background sync so UI stays instant, while _pendingJobUpserts prevents polls from overwriting it!
   (async () => {
-    // Ensure invoice exists for any Delivered / Paid job
-    for (const j of cleanJobs) {
+    for (const j of jobsToSync) {
       if (j.status === 'Delivered') {
         await ensureInvoiceForDeliveredJob(j);
       }
     }
 
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      const upsertPromises = cleanJobs.map((j) =>
-        supabase.from('job_cards').upsert(
-          {
-            job_no: j.job_no,
-            customer_name: j.customer_name,
-            phone_number: j.phone_number,
-            machine_category: j.machine_category,
-            brand_model: j.brand_model,
-            serial_number: j.serial_number,
-            reported_fault: j.reported_fault,
-            status: j.status,
-            labor_charge: j.labor_charge,
-            advance_deposit: j.advance_deposit,
-            total_amount: j.total_amount,
-            assigned_technician_name: j.assigned_technician_name,
-            has_external_parts: j.has_external_parts,
-            ext_shop_name: j.ext_shop_name,
-            ext_part_name: j.ext_part_name,
-            ext_cost_price: j.ext_cost_price,
-            ext_selling_price: j.ext_selling_price,
-            external_parts_note: JSON.stringify(j.parts || []),
-            created_at: j.created_at,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'job_no' }
-        )
-      );
-      try {
-        await Promise.all(upsertPromises);
-      } catch (e) {
-        console.error('Background Supabase upsert error:', e);
+    const syncResults = await Promise.all(
+      jobsToSync.map(async (j) => {
+        const ok = await upsertJobToSupabase(j);
+        return { jobNo: j.job_no, ok };
+      })
+    );
+
+    for (const r of syncResults) {
+      if (r.ok) {
+        _pendingJobUpserts.delete(r.jobNo);
       }
     }
 
-    // Auto-save/update customer records in database
-    for (const j of cleanJobs) {
+    // Auto-save/update customer records in database for changed jobs only
+    for (const j of jobsToSync) {
       if (j.customer_name && j.phone_number) {
         saveOrUpdateCustomer({
           customer_name: j.customer_name,
@@ -532,13 +745,17 @@ export async function deleteStoredJob(jobId: string, jobNo: string) {
   const jobs = getStoredJobs();
   const updated = jobs.filter(j => j.id !== jobId && j.job_no !== jobNo);
   _jobsCache = updated;
+  _pendingJobUpserts.delete(jobNo);
   if (typeof window !== 'undefined') {
     localStorage.setItem('fixmaster_jobs', JSON.stringify(updated));
   }
 
   const supabase = getSupabaseClient();
   if (supabase) {
-    await supabase.from('job_cards').delete().eq('job_no', jobNo);
+    const { error } = await supabase.from('job_cards').delete().eq('job_no', jobNo);
+    if (error) {
+      console.error('Failed to delete job from Supabase:', error.message);
+    }
   }
 }
 
@@ -615,11 +832,28 @@ export async function fetchJobsFromSupabaseCloud(): Promise<JobCard[]> {
         };
       });
 
-    _jobsCache = cloudJobs;
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('fixmaster_jobs', JSON.stringify(cloudJobs));
+    // Preserve any in-flight pending local jobs so a poll NEVER wipes out a just-added/edited job!
+    const mergedMap = new Map<string, JobCard>();
+    for (const cj of cloudJobs) {
+      mergedMap.set(cj.job_no, cj);
     }
-    return cloudJobs;
+    for (const [jobNo, pendingJob] of _pendingJobUpserts.entries()) {
+      mergedMap.set(jobNo, pendingJob);
+      // Quietly retry flushing pending job to Supabase
+      upsertJobToSupabase(pendingJob).then((ok) => {
+        if (ok) _pendingJobUpserts.delete(jobNo);
+      });
+    }
+
+    const mergedJobs = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
+    _jobsCache = mergedJobs;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fixmaster_jobs', JSON.stringify(mergedJobs));
+    }
+    return mergedJobs;
   } catch (e) {
     console.error('Failed to fetch from Supabase:', e);
     return getStoredJobs();

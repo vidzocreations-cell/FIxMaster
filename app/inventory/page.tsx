@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Package, Plus, Search, Filter, Edit, Trash2, AlertTriangle, ArrowUpDown, Tag, ExternalLink, ShoppingBag, DollarSign, TrendingUp, RefreshCw, Wrench, ScanLine } from 'lucide-react';
-import { getStoredParts, saveStoredParts, getStoredJobs, fetchJobsFromSupabaseCloud } from '@/lib/supabase';
+import { getStoredParts, saveStoredParts, deleteStoredPart, fetchPartsFromSupabaseCloud, getStoredJobs, fetchJobsFromSupabaseCloud, subscribeToCloudSync } from '@/lib/supabase';
 import { Part, EQUIPMENT_CATEGORIES, JobCard, JobPart } from '@/lib/types';
 import PartModal from '@/components/PartModal';
 import HandwrittenScanner from '@/components/HandwrittenScannerModal';
@@ -38,13 +38,17 @@ export default function InventoryPage() {
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
 
   const loadData = async () => {
-    // Local load
+    // Instant local load
     setParts(getStoredParts());
     setJobs(getStoredJobs());
 
-    // Sync Cloud jobs for accurate outside purchases
+    // Sync BOTH Parts & Jobs from Supabase Cloud
     setIsCloudSyncing(true);
-    const cloudJobs = await fetchJobsFromSupabaseCloud();
+    const [cloudParts, cloudJobs] = await Promise.all([
+      fetchPartsFromSupabaseCloud(),
+      fetchJobsFromSupabaseCloud(),
+    ]);
+    setParts(cloudParts);
     setJobs(cloudJobs);
     setIsCloudSyncing(false);
   };
@@ -52,20 +56,44 @@ export default function InventoryPage() {
   useEffect(() => {
     loadData();
 
-    // Background polling every 4 seconds
-    const interval = setInterval(async () => {
-      const cloudJobs = await fetchJobsFromSupabaseCloud();
+    const syncAll = async () => {
+      const [cloudParts, cloudJobs] = await Promise.all([
+        fetchPartsFromSupabaseCloud(),
+        fetchJobsFromSupabaseCloud(),
+      ]);
+      setParts(cloudParts);
       setJobs(cloudJobs);
-    }, 4000);
+    };
 
-    return () => clearInterval(interval);
+    // Instant Supabase Realtime sync for BOTH parts and job_cards (Mobile -> PC!)
+    const unsubParts = subscribeToCloudSync('parts', syncAll);
+    const unsubJobs = subscribeToCloudSync('job_cards', syncAll);
+
+    // Instant sync when switching back to tab / window
+    const onFocus = () => syncAll();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncAll();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // Background polling fallback every 4 seconds
+    const interval = setInterval(syncAll, 4000);
+
+    return () => {
+      unsubParts();
+      unsubJobs();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleDeletePart = (id: string) => {
     if (confirm('Are you sure you want to delete this spare part item from catalog?')) {
-      const updated = parts.filter((p) => p.id !== id);
-      saveStoredParts(updated);
-      setParts(updated);
+      const target = parts.find((p) => p.id === id);
+      deleteStoredPart(id, target?.part_name);
+      setParts((prev) => prev.filter((p) => p.id !== id));
     }
   };
 

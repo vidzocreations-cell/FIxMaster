@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import confetti from 'canvas-confetti';
 import { CreditCard, CheckCircle2, DollarSign, Percent, Printer, ShoppingCart, User, Phone, Wrench, ArrowRight, RefreshCw, Check, Clock, Building2, CheckSquare, Square, Trash2, Edit3 } from 'lucide-react';
-import { getStoredJobs, saveStoredJobs, getStoredInvoices, saveStoredInvoices, getStoredProfile, fetchJobsFromSupabaseCloud, generateNextInvoiceNo, deleteStoredJob } from '@/lib/supabase';
+import { getStoredJobs, saveStoredJobs, getStoredInvoices, saveStoredInvoices, getStoredProfile, fetchJobsFromSupabaseCloud, generateNextInvoiceNo, deleteStoredJob, subscribeToCloudSync } from '@/lib/supabase';
 import { JobCard, Invoice, PaymentMethod } from '@/lib/types';
 import ThermalReceiptModal from '@/components/ThermalReceiptModal';
 import JobCardModal from '@/components/JobCardModal';
@@ -41,13 +41,28 @@ export default function POSPage() {
   useEffect(() => {
     loadData();
 
-    // 3. Realtime background sync polling every 4 seconds
-    const interval = setInterval(async () => {
+    const syncJobs = async () => {
       const cloudJobs = await fetchJobsFromSupabaseCloud();
       setJobs(cloudJobs);
-    }, 4000);
+    };
 
-    return () => clearInterval(interval);
+    const unsubscribe = subscribeToCloudSync('job_cards', syncJobs);
+    const onFocus = () => syncJobs();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncJobs();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // 4-second fallback polling
+    const interval = setInterval(syncJobs, 4000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
   }, []);
 
   const filteredJobs = jobs.filter((j) => {
